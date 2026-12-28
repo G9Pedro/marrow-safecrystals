@@ -1,0 +1,151 @@
+namespace safecrystals
+
+// An attack press on obsidian or bedrock is held back at the keyboard and mouse
+// handler while you hold an end crystal. Placing and using are never touched.
+// A held attack button that slides onto such a block is stopped with the input capture.
+
+@derive(Copy)
+pub struct State {
+    pub enabled: bool
+    pub messages: bool
+    /// The input capture is on because a held attack button reached a protected block.
+    pub captured: bool
+}
+
+pub fn config_schema() -> content.CfgSchema {
+    let s: content.CfgSchema = content.CfgSchema.for_mod("safecrystals")
+    content.CfgSchema.add(mut s, content.CfgField.flag("enabled", true).client())
+    content.CfgSchema.add(mut s, content.CfgField.flag("showActionbarMessages", true).client())
+    s
+}
+
+priv fn load() -> State needs { marrow.Save } {
+    State {
+        enabled: marrow.cfg_bool("enabled", true)
+        messages: marrow.cfg_bool("showActionbarMessages", true)
+        captured: false
+    }
+}
+
+priv fn claim() -> Option<marrow.StateLease<std.Box<State>>> needs { marrow.Core, marrow.Save } {
+    marrow.state_claim_client<std.Box<State>>(|| std.Box.new<State>(load()))
+}
+
+priv fn same(name: [u8], want: str) -> bool {
+    if name.len() != want.len() {
+        return false
+    }
+    for i in 0u64..want.len() {
+        if name[i] != want.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+/// A crystal in the main hand and the crosshair on a block that crystals stand on.
+priv fn aims_at_base() -> bool needs { marrow.WorldRead } {
+    let slot: u32 = marrow.WorldRead.player_selected_slot(0u64)
+    let held: marrow.StackHandle = marrow.WorldRead.player_slot_get(marrow.LOCAL_PLAYER_ID, slot.to_u16())
+    if marrow.stack_handle_is_empty(held) || held.key.bits != marrow.channel_hash("minecraft:end_crystal") {
+        return false
+    }
+    let .Some(v) = marrow.WorldRead.player_vitals(marrow.LOCAL_PLAYER_ID) else { return false }
+    if v.target_kind != marrow.TARGET_BLOCK {
+        return false
+    }
+    let dim: i32 = marrow.WorldRead.player_dim(marrow.LOCAL_PLAYER_ID)
+    let state: u32 = marrow.WorldRead.get_block(dim, v.target_bx, v.target_by, v.target_bz)
+    let buf: [u8; 32] = [0u8; 32]
+    let n: i64 = marrow.WorldRead.block_state_name(state, mut buf)
+    if n <= 0i64 || n > 32i64 {
+        return false
+    }
+    let name: [u8] = buf[0u64..n.to_u64()]
+    same(name, "minecraft:obsidian") || same(name, "minecraft:bedrock")
+}
+
+priv fn capture(mut st: State, on: bool) needs { marrow.InputWrite } {
+    if st.captured == on {
+        return
+    }
+    st.captured = on
+    let _: bool = marrow.InputWrite.set_player_input_capture(if on { marrow.INPUT_CAP_BLOCK_INTERACT } else { 0u32 })
+}
+
+priv fn announce(on: bool) needs { marrow.Ui, marrow.Assets } {
+    let key: str = if on { "message.safecrystals.enabled" } else { "message.safecrystals.disabled" }
+    let fallback: str = if on { "Safe Crystals: Enabled" } else { "Safe Crystals: Disabled" }
+    let buf: [u8; 128] = [0u8; 128]
+    let n: u64 = marrow.Assets.localize(marrow.channel_hash(key), mut buf).to_u64()
+    let text: str = if n == 0u64 || n > 128u64 {
+        fallback.clone()
+    } else {
+        try { std.text.from_utf8_slice(buf[0u64..n])? } catch { std.Malformed { .. } => fallback.clone() }
+    }
+    let colour: str = if on { "\u{a7}a" } else { "\u{a7}c" }
+    let _: bool = marrow.Ui.add_client_message("${colour}${text}", marrow.CLIENT_MSG_ACTIONBAR)
+}
+
+pub fn on_config_reload() needs { marrow.Core, marrow.Save, marrow.InputWrite } {
+    let .Some(lease) = claim() else { return }
+    defer marrow.state_release<std.Box<State>>(move lease)
+    let v: [State] = std.Box.view_of_mut<State>(mut lease.value)
+    capture(mut v[0u64], false)
+    v[0u64] = load()
+}
+
+pub fn on_init() needs { marrow.Core, marrow.Save, marrow.InputWrite } {
+    on_config_reload()
+}
+
+/// Before the game counts an attack or use press.
+pub fn on_input() needs { marrow.Core, marrow.Save, marrow.Input, marrow.InputWrite, marrow.Ui, marrow.WorldRead } {
+    let .Some(ev) = marrow.Input.raw_event() else { return }
+    if ev.action == marrow.RAW_INPUT_ACTION_RELEASE {
+        return
+    }
+    let attack: bool = (ev.action_mask & (1u32 << marrow.ACTION_ATTACK)) != 0u32
+    let use_key: bool = (ev.action_mask & (1u32 << marrow.ACTION_USE)) != 0u32
+    if !attack && !use_key {
+        return
+    }
+    let .Some(lease) = claim() else { return }
+    defer marrow.state_release<std.Box<State>>(move lease)
+    let v: [State] = std.Box.view_of_mut<State>(mut lease.value)
+    // Placing a crystal must work at once, also while the attack button is held.
+    if use_key {
+        capture(mut v[0u64], false)
+    }
+    if attack && v[0u64].enabled && !marrow.Ui.gui_screen_open() && aims_at_base() {
+        marrow.Core.cancel_event()
+    }
+}
+
+pub fn on_client_tick() needs { marrow.Core, marrow.Save, marrow.Input, marrow.InputWrite, marrow.Ui, marrow.Assets, marrow.WorldRead } {
+    let toggled: bool = marrow.Input.keybind_just_pressed(marrow.channel_hash("safecrystals:toggle"))
+    let .Some(lease) = claim() else { return }
+    defer marrow.state_release<std.Box<State>>(move lease)
+    let v: [State] = std.Box.view_of_mut<State>(mut lease.value)
+    if toggled {
+        v[0u64].enabled = !v[0u64].enabled
+        marrow.Save.cfg_set("enabled", if v[0u64].enabled { "true" } else { "false" })
+        if v[0u64].messages {
+            announce(v[0u64].enabled)
+        }
+    }
+    let held_attack: bool = v[0u64].enabled
+        && marrow.Input.action_down(marrow.ACTION_ATTACK)
+        && !marrow.Input.action_down(marrow.ACTION_USE)
+        && aims_at_base()
+    capture(mut v[0u64], held_attack)
+}
+
+pub fn on_shutdown() needs { marrow.Core, marrow.Save, marrow.InputWrite } {
+    if claim() is .Some(lease) {
+        let v: [State] = std.Box.view_of_mut<State>(mut lease.value)
+        capture(mut v[0u64], false)
+        marrow.state_release<std.Box<State>>(move lease)
+    }
+    marrow.state_drop_client<std.Box<State>>()
+}

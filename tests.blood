@@ -1,0 +1,192 @@
+namespace safecrystals
+
+priv const OBSIDIAN: u32 = 1u32
+priv const BEDROCK: u32 = 2u32
+priv const STONE: u32 = 3u32
+priv const CRYSTAL: str = "minecraft:end_crystal"
+
+priv fn world() -> std.sync.Shared<std.sync.Mutex<marrow.SimState>> {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    let _: ai.EntityId = marrow.sim_add_player(s, 0u32, 0i32, marrow.Vec3d { x: 0.5, y: 64.0, z: 0.5 })
+    let boxes: [f32; 0] = []
+    marrow.sim_register_block_state(s, OBSIDIAN, "minecraft:obsidian", true, 0u32, 50.0f32, boxes)
+    marrow.sim_register_block_state(s, BEDROCK, "minecraft:bedrock", true, 0u32, -1.0f32, boxes)
+    marrow.sim_register_block_state(s, STONE, "minecraft:stone", true, 0u32, 1.5f32, boxes)
+    provide { marrow.SimHost(s) } {
+        on_init()
+    }
+    s
+}
+
+priv fn hold(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, item: str) {
+    provide { marrow.SimHost(s) } {
+        let _: bool = marrow.WorldWrite.set_player_slot(0u32, 0u16, marrow.StackHandle { key: resource.key_from_bits(marrow.channel_hash(item)), amount: 1i64, aux_val: 0u64 })
+    }
+}
+
+/// Puts `state` under the crosshair.
+priv fn aim(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, state: u32) {
+    provide { marrow.SimHost(s) } {
+        marrow.WorldWrite.set_block(0i32, 2i32, 64i32, 0i32, state)
+    }
+    let v: marrow.PlayerVitals = marrow.player_vitals_empty()
+    v.target_kind = marrow.TARGET_BLOCK
+    v.target_bx = 2i32
+    v.target_by = 64i32
+    marrow.sim_set_player_vitals(s, 0u32, .Some(v))
+}
+
+/// One raw press of `action`. `true` means the game never sees it.
+priv fn press(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, action: u32) -> bool {
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        marrow.sim_set_raw_input_event(mut st, .Some(marrow.RawInputEvent {
+            kind: marrow.RAW_INPUT_MOUSE_BTN, action: marrow.RAW_INPUT_ACTION_PRESS, mods: 0u8, flags: 0u8,
+            code: 0i32, native_code: 0i32, action_mask: 1u32 << action,
+        }))
+        st.event_cancelled = false
+    })
+    provide { marrow.SimHost(s) } {
+        on_input()
+    }
+    marrow.sim_event_cancelled(s)
+}
+
+priv fn tick(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+    provide { marrow.SimHost(s) } {
+        on_client_tick()
+    }
+}
+
+priv fn capture_of(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> u32 {
+    std.sync.Shared.with_mutex<marrow.SimState, u32>(s, |mut st: marrow.SimState| -> u32 { st.player_input_capture })
+}
+
+priv fn toggle(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+    let id: u64 = marrow.channel_hash("safecrystals:toggle")
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| { marrow.sim_set_keybind(mut st, id, true) })
+    tick(s)
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        marrow.sim_set_keybind(mut st, id, false)
+        st.keybinds.just_pressed.clear()
+    })
+}
+
+priv fn messages(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> str {
+    std.sync.Shared.with_mutex<marrow.SimState, str>(s, |mut st: marrow.SimState| -> str {
+        let out: str = ""
+        for i in 0u64..st.local_messages.len() {
+            out.push("${st.local_messages[i].text};")
+        }
+        st.local_messages.clear()
+        out
+    })
+}
+
+priv fn stop(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+    provide { marrow.SimHost(s) } {
+        on_shutdown()
+    }
+}
+
+test "with a crystal in hand an attack on obsidian or bedrock is held back" {
+    let s = world()
+    defer marrow.sim_close(move s)
+    hold(s, CRYSTAL)
+    aim(s, OBSIDIAN)
+    assert press(s, marrow.ACTION_ATTACK)
+    aim(s, BEDROCK)
+    assert press(s, marrow.ACTION_ATTACK)
+    aim(s, STONE)
+    assert !press(s, marrow.ACTION_ATTACK)
+    stop(s)
+}
+
+test "other items and other keys are left alone" {
+    let s = world()
+    defer marrow.sim_close(move s)
+    aim(s, OBSIDIAN)
+    assert !press(s, marrow.ACTION_ATTACK)
+    hold(s, "minecraft:diamond_pickaxe")
+    assert !press(s, marrow.ACTION_ATTACK)
+    hold(s, CRYSTAL)
+    assert !press(s, marrow.ACTION_USE)
+    assert !press(s, marrow.ACTION_JUMP)
+    marrow.sim_set_gui_screen(s, true, 1u32)
+    assert !press(s, marrow.ACTION_ATTACK)
+    stop(s)
+}
+
+test "a held attack that slides onto obsidian is stopped and using lets go at once" {
+    let s = world()
+    defer marrow.sim_close(move s)
+    hold(s, CRYSTAL)
+    aim(s, STONE)
+    marrow.sim_set_raw_action(s, marrow.ACTION_ATTACK, true)
+    tick(s)
+    assert capture_of(s) == 0u32
+    aim(s, OBSIDIAN)
+    tick(s)
+    assert capture_of(s) == marrow.INPUT_CAP_BLOCK_INTERACT
+    // The use press arrives before the next tick: the capture must be gone by then.
+    assert !press(s, marrow.ACTION_USE)
+    assert capture_of(s) == 0u32
+    marrow.sim_set_raw_action(s, marrow.ACTION_USE, true)
+    tick(s)
+    assert capture_of(s) == 0u32
+    marrow.sim_set_raw_action(s, marrow.ACTION_USE, false)
+    tick(s)
+    assert capture_of(s) == marrow.INPUT_CAP_BLOCK_INTERACT
+    marrow.sim_set_raw_action(s, marrow.ACTION_ATTACK, false)
+    tick(s)
+    assert capture_of(s) == 0u32
+    stop(s)
+}
+
+test "the toggle key switches it off and on, says so and remembers it" {
+    let s = world()
+    defer marrow.sim_close(move s)
+    hold(s, CRYSTAL)
+    aim(s, OBSIDIAN)
+    toggle(s)
+    assert messages(s) == "\u{a7}cSafe Crystals: Disabled;"
+    assert !press(s, marrow.ACTION_ATTACK)
+    provide { marrow.SimHost(s) } {
+        assert !marrow.cfg_bool("enabled", true)
+        on_config_reload()
+    }
+    assert !press(s, marrow.ACTION_ATTACK)
+    toggle(s)
+    assert messages(s) == "\u{a7}aSafe Crystals: Enabled;"
+    assert press(s, marrow.ACTION_ATTACK)
+    stop(s)
+}
+
+test "messages can be switched off and a change in the screen is taken over" {
+    let s = world()
+    defer marrow.sim_close(move s)
+    provide { marrow.SimHost(s) } {
+        marrow.Save.cfg_set("showActionbarMessages", "false")
+        on_config_reload()
+    }
+    toggle(s)
+    assert messages(s) == ""
+    hold(s, CRYSTAL)
+    aim(s, OBSIDIAN)
+    assert !press(s, marrow.ACTION_ATTACK)
+    stop(s)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn idle_tick() needs { marrow.Core, marrow.Save, marrow.Input, marrow.InputWrite, marrow.Ui, marrow.Assets, marrow.WorldRead } {
+    on_client_tick()
+}
+
+test "a tick without the attack button allocates nothing" {
+    let s = world()
+    defer marrow.sim_close(move s)
+    tick(s)
+    provide { marrow.SimHost(s) } {
+        idle_tick()
+    }
+    stop(s)
+}

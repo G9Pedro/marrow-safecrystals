@@ -1,0 +1,25 @@
+// Unofficial Marrow port of mrkoszos/nocrystalbreak (MIT).
+// Not made by, endorsed by, or affiliated with the upstream author.
+Mod {
+    id: "safecrystals"
+    name: "Safe Crystals (Unofficial Marrow Port)"
+    version: "0.0.1"
+    description: "Holding an end crystal, you cannot punch the obsidian or bedrock under your aim by mistake."
+    side: .Client
+    sdk: "^0.3.18"
+    mc: ["26.4.1"]
+    license: "MIT"
+    authors: ["G9Pedro", "mrkoszos (upstream)"]
+    icon: "assets/safecrystals/icon.png"
+    repo: "https://github.com/G9Pedro/marrow-safecrystals"
+    homepage: "https://github.com/G9Pedro/marrow-safecrystals"
+    issues: "https://github.com/G9Pedro/marrow-safecrystals/issues"
+    has_config_screen: true
+    client_config: ["enabled", "showActionbarMessages"]
+    caps: [.WorldRead, .Input, .InputWrite, .Hud, .Assets, .Save]
+    hooks: [.Init, .ConfigReload, .ClientTick, .Input, .Shutdown]
+    keybinds: [
+        Keybind { id: "safecrystals:toggle", category: "safecrystals:main", default_key: 66, context: .InGame }
+    ]
+    deps: []
+}

@@ -1,0 +1,11 @@
+{
+  "config.safecrystals.title": "Safe Crystals Config",
+  "config.safecrystals.enabled": "Enable mod",
+  "config.safecrystals.enabled.tooltip": "If enabled, players cannot punch obsidian or bedrock while holding an End Crystal.",
+  "config.safecrystals.showActionbarMessages": "Show actionbar messages",
+  "config.safecrystals.showActionbarMessages.tooltip": "Shows an actionbar message when toggling the mod with the keybind.",
+  "key.category.safecrystals.main": "Safe Crystals",
+  "key.safecrystals.toggle": "Toggle Safe Crystals",
+  "message.safecrystals.enabled": "Safe Crystals: Enabled",
+  "message.safecrystals.disabled": "Safe Crystals: Disabled"
+}
